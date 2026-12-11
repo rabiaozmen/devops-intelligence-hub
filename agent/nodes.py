@@ -182,7 +182,7 @@ def execute_task(state: AgentState):
         previous = [r["output"] for r in state.get("results", [])]
         query = description + "\n" + "\n".join(previous)
         hits = search(query, k=3)
-        output = "\n".join(f"[{h['source']} -> {h['section']}]" for h in hits)
+        output = "\n\n".join(f"[{h['source']} -> {h['section']}]\n{h['text']}" for h in hits)
     else:
         raise ValueError(f"Unknown tool: {tool}")
 
@@ -197,12 +197,54 @@ def execute_task(state: AgentState):
 
 
 # 5. REPORT
+# Rapor yazarı: JSON değil düz metin yazacağı için ayrı bir LLM
+writer_llm = ChatOllama(
+    model="qwen3:4b",
+    temperature=0,
+    reasoning=False,
+)
+
+
+# 5. REPORT  (LLM birleştirir, KOD kaynakları kontrol eder)
 def report_node(state: AgentState):
 
-    report = "\n".join(
-        f"{item['tool'].upper()}: {item['output']}"
-        for item in state.get("results", [])
+    results = state.get("results", [])
+
+    # 1. Her sonuca bir kanıt numarası ver: K1, K2, K3...
+    evidence = {f"K{i}": r for i, r in enumerate(results, 1)}
+    evidence_text = "\n\n".join(
+        f"[{kid}] ({r['tool'].upper()})\n{r['output']}"
+        for kid, r in evidence.items()
     )
 
-    print("\n[REPORT] All tasks completed.")
-    return {"response": report}
+    prompt = f"""
+    You are a DevOps assistant. Write a short technical report in English.
+
+    User question: {state["user_query"]}
+
+    Evidence:
+    {evidence_text}
+
+    RULES:
+    - Use ONLY the evidence above. Do not invent facts.
+    - Connect the evidence: explain how the findings relate to each other.
+    - End every sentence with the evidence id it is based on, like [K1] or [K2][K3].
+    - Structure: 1) Durum  2) Olası sebep  3) Çözüm adımları
+    """
+
+    report = writer_llm.invoke(prompt).content
+
+    # 2. KOD kontrolü: LLM'in kullandığı kanıt numaraları gerçekten var mı?
+    cited = sorted(set(re.findall(r"\[(K\d+)\]", report)))
+    fake = [c for c in cited if c not in evidence]
+    if fake:
+        report += f"\n\n⚠️ Uydurma kaynak numarası: {fake}"
+
+    # 3. Kaynak listesi: sadece raporda gerçekten kullanılanlar
+    sources = "\n".join(
+        f"[{c}] {evidence[c]['tool'].upper()}: {evidence[c]['description']}"
+        for c in cited if c in evidence
+    )
+
+    print("\n[REPORT] Rapor yazıldı.")
+    return {"response": report + "\n\nKAYNAKLAR\n" + sources}
