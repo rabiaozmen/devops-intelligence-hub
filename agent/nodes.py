@@ -3,6 +3,7 @@ import re
 
 from langchain_ollama import ChatOllama
 from langgraph.types import Send
+from rag.retriever import search
 
 from agent.state import AgentState
 
@@ -179,7 +180,9 @@ def execute_task(state: AgentState):
         )
     elif tool == "rag":
         previous = [r["output"] for r in state.get("results", [])]
-        output = f"Documentation research completed. Based on: {previous}"
+        query = description + "\n" + "\n".join(previous)
+        hits = search(query, k=3)
+        output = "\n".join(f"[{h['source']} -> {h['section']}]" for h in hits)
     else:
         raise ValueError(f"Unknown tool: {tool}")
 
