@@ -1,6 +1,8 @@
 import json
 import re
 
+import ollama
+
 from langchain_ollama import ChatOllama
 from langgraph.types import Send
 from rag.retriever import search
@@ -164,7 +166,6 @@ def execute_task(state: AgentState):
 
     print(f"[EXECUTOR] Running {task_id}: {tool}")
 
-    # Şimdilik araçları simüle ediyoruz
     if tool == "github":
         raw = call_github_tool("list_issues", {"owner": GITHUB_OWNER, "repo": GITHUB_REPO})
         data = raw[0] if isinstance(raw, list) and len(raw) == 1 else raw
@@ -196,15 +197,6 @@ def execute_task(state: AgentState):
     }
 
 
-# 5. REPORT
-# Rapor yazarı: JSON değil düz metin yazacağı için ayrı bir LLM
-writer_llm = ChatOllama(
-    model="qwen3:4b",
-    temperature=0,
-    reasoning=False,
-)
-
-
 # 5. REPORT  (LLM birleştirir, KOD kaynakları kontrol eder)
 def report_node(state: AgentState):
 
@@ -216,23 +208,39 @@ def report_node(state: AgentState):
         f"[{kid}] ({r['tool'].upper()})\n{r['output']}"
         for kid, r in evidence.items()
     )
+    print(f"\n[REPORT] Kanıtlar:\n{evidence_text}")
 
-    prompt = f"""
-    You are a DevOps assistant. Write a short technical report in English.
+    prompt = f"""Write a short DevOps report in English (max 150 words).
 
-    User question: {state["user_query"]}
+Question: {state["user_query"]}
 
-    Evidence:
-    {evidence_text}
+Evidence:
+{evidence_text}
 
-    RULES:
-    - Use ONLY the evidence above. Do not invent facts.
-    - Connect the evidence: explain how the findings relate to each other.
-    - End every sentence with the evidence id it is based on, like [K1] or [K2][K3].
-    - Structure: 1) Durum  2) Olası sebep  3) Çözüm adımları
-    """
+Use only the evidence above.
+Write three short sections: Status, Likely cause, Fix steps.
+Put the evidence id like [K1] at the end of each section.
+Write the final report directly. Do not explain your reasoning."""
 
-    report = writer_llm.invoke(prompt).content
+    # Düşünme bölümünü boş açıp kapatıyoruz: model doğrudan rapora geçsin
+    no_think_prompt = (
+        "<|im_start|>user\n" + prompt + "<|im_end|>\n"
+        "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    )
+
+    print("\n[REPORT] Rapor yazılıyor...\n")
+    report = ""
+    for part in ollama.Client().generate(
+        model="qwen3:4b",
+        prompt=no_think_prompt,
+        raw=True,
+        stream=True,
+        options={"temperature": 0, "num_predict": 400, "stop": ["<|im_end|>"]},
+    ):
+        print(part["response"], end="", flush=True)
+        report += part["response"]
+
+    report = re.sub(r"<think>.*?</think>", "", report, flags=re.DOTALL).strip()
 
     # 2. KOD kontrolü: LLM'in kullandığı kanıt numaraları gerçekten var mı?
     cited = sorted(set(re.findall(r"\[(K\d+)\]", report)))
@@ -246,5 +254,5 @@ def report_node(state: AgentState):
         for c in cited if c in evidence
     )
 
-    print("\n[REPORT] Rapor yazıldı.")
+    print("\n\n[REPORT] Rapor yazıldı.")
     return {"response": report + "\n\nKAYNAKLAR\n" + sources}
